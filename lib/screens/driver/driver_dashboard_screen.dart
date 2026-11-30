@@ -54,6 +54,265 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     }
   }
 
+  void _showCreateRideDialog() {
+    final startCtrl = TextEditingController(text: 'Farmgate');
+    final destCtrl = TextEditingController(text: 'Main Campus');
+    final dateCtrl = TextEditingController(
+        text: DateTime.now().toString().split(' ').first);
+    final timeCtrl = TextEditingController(text: '08:30 AM');
+    final seatsCtrl = TextEditingController(text: '40');
+    final fareCtrl = TextEditingController(text: '25');
+    final busCtrl = TextEditingController(text: 'Bus 03');
+
+    final formKey = GlobalKey<FormState>();
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      useRootNavigator: true,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setModalState) {
+          return Dialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+            child: Container(
+              width: 480,
+              padding: const EdgeInsets.all(24),
+              child: SingleChildScrollView(
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Create New Ride',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => Navigator.of(dialogContext).pop(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Starting Location
+                      TextFormField(
+                        controller: startCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Starting Location',
+                          prefixIcon: Icon(Icons.location_on_outlined,
+                              color: AppColors.primary),
+                        ),
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Please enter starting location'
+                            : null,
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Destination
+                      TextFormField(
+                        controller: destCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Destination',
+                          prefixIcon: Icon(Icons.flag_outlined,
+                              color: AppColors.success),
+                        ),
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Please enter destination'
+                            : null,
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Date & Time Row
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: dateCtrl,
+                              readOnly: true,
+                              onTap: () async {
+                                final picked = await showDatePicker(
+                                  context: context,
+                                  initialDate: DateTime.now(),
+                                  firstDate: DateTime.now(),
+                                  lastDate: DateTime.now()
+                                      .add(const Duration(days: 30)),
+                                );
+                                if (picked != null) {
+                                  setModalState(() {
+                                    dateCtrl.text =
+                                        picked.toString().split(' ').first;
+                                  });
+                                }
+                              },
+                              decoration: const InputDecoration(
+                                labelText: 'Travel Date',
+                                prefixIcon: Icon(Icons.calendar_today_outlined,
+                                    color: AppColors.textMuted),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              controller: timeCtrl,
+                              readOnly: true,
+                              onTap: () async {
+                                final picked = await showTimePicker(
+                                  context: context,
+                                  initialTime: TimeOfDay.now(),
+                                );
+                                if (picked != null) {
+                                  setModalState(() {
+                                    timeCtrl.text = picked.format(context);
+                                  });
+                                }
+                              },
+                              decoration: const InputDecoration(
+                                labelText: 'Departure Time',
+                                prefixIcon: Icon(Icons.access_time_outlined,
+                                    color: AppColors.textMuted),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Seats & Fare Row
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: seatsCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Available Seats',
+                                prefixIcon: Icon(Icons.airline_seat_recline_normal,
+                                    color: AppColors.textMuted),
+                              ),
+                              validator: (v) => (v == null || v.trim().isEmpty)
+                                  ? 'Enter seats'
+                                  : null,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              controller: fareCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Fare (৳)',
+                                prefixIcon: Icon(Icons.attach_money,
+                                    color: AppColors.textMuted),
+                              ),
+                              validator: (v) => (v == null || v.trim().isEmpty)
+                                  ? 'Enter fare'
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Bus Number
+                      TextFormField(
+                        controller: busCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Bus Number / Identifier',
+                          prefixIcon: Icon(Icons.directions_bus,
+                              color: AppColors.textMuted),
+                        ),
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Please enter bus number'
+                            : null,
+                      ),
+
+                      const SizedBox(height: 24),
+
+                      // Submit Button
+                      ElevatedButton(
+                        onPressed: isSaving
+                            ? null
+                            : () async {
+                                if (!formKey.currentState!.validate()) return;
+
+                                setModalState(() => isSaving = true);
+
+                                final messenger = ScaffoldMessenger.of(context);
+                                final nav = Navigator.of(dialogContext);
+
+                                try {
+                                  final User? user =
+                                      FirebaseAuth.instance.currentUser;
+                                  final String uid = user?.uid ?? 'driver_demo';
+
+                                  await FirebaseFirestore.instance
+                                      .collection('rides')
+                                      .add({
+                                    'driverId': uid,
+                                    'driverName': driverName,
+                                    'startLocation': startCtrl.text.trim(),
+                                    'destination': destCtrl.text.trim(),
+                                    'travelDate': dateCtrl.text.trim(),
+                                    'departureTime': timeCtrl.text.trim(),
+                                    'availableSeats':
+                                        int.tryParse(seatsCtrl.text.trim()) ?? 40,
+                                    'fare':
+                                        double.tryParse(fareCtrl.text.trim()) ??
+                                            25.0,
+                                    'busNumber': busCtrl.text.trim(),
+                                    'status': 'active',
+                                    'createdAt': FieldValue.serverTimestamp(),
+                                  });
+
+                                  nav.pop();
+
+                                  messenger.showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Ride created & published successfully!'),
+                                      backgroundColor: AppColors.success,
+                                    ),
+                                  );
+                                } catch (e) {
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text('Error creating ride: $e'),
+                                      backgroundColor: AppColors.danger,
+                                    ),
+                                  );
+                                }
+                              },
+                        child: isSaving
+                            ? const SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(
+                                  color: Colors.white,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('Publish Ride'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -72,6 +331,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Driver Profile Header Card
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -143,6 +403,21 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ),
             ),
             const SizedBox(height: 16),
+
+            // Create Ride Primary Action Button
+            ElevatedButton.icon(
+              onPressed: _showCreateRideDialog,
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 22),
+              label: const Text('Create & Publish New Ride'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                minimumSize: const Size(double.infinity, 52),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Active Trip Card
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -189,7 +464,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: isTripActive
                   ? null
@@ -233,6 +508,125 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 minimumSize: const Size(double.infinity, 52),
               ),
             ),
+
+            const SizedBox(height: 28),
+
+            // Published Rides List
+            const Text(
+              'My Published Rides',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            StreamBuilder<QuerySnapshot>(
+              stream: FirebaseFirestore.instance
+                  .collection('rides')
+                  .orderBy('createdAt', descending: true)
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(20),
+                      child: CircularProgressIndicator(color: AppColors.primary),
+                    ),
+                  );
+                }
+
+                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                  return Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: const Text(
+                      'No published rides yet. Click "Create & Publish New Ride" above to add one!',
+                      style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                    ),
+                  );
+                }
+
+                final docs = snapshot.data!.docs;
+                return ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: docs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (context, index) {
+                    final data = docs[index].data() as Map<String, dynamic>;
+                    final start = data['startLocation'] ?? 'Origin';
+                    final dest = data['destination'] ?? 'Destination';
+                    final bus = data['busNumber'] ?? 'Bus';
+                    final time = data['departureTime'] ?? '';
+                    final date = data['travelDate'] ?? '';
+                    final seats = data['availableSeats'] ?? 0;
+                    final fare = data['fare'] ?? 0;
+
+                    return Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.directions_bus_rounded,
+                              color: AppColors.primary, size: 24),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '$bus • $start → $dest',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '$date at $time | Seats: $seats | ৳$fare',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppColors.successLight,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Text(
+                              'Active',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.success,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+
             const SizedBox(height: 28),
             const Text(
               'Trip History',

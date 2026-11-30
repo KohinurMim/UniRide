@@ -13,9 +13,11 @@ import 'student/notifications_screen.dart';
 import 'student/feedback_screen.dart';
 import 'student/sos_screen.dart';
 import 'student/favorite_routes_screen.dart';
+import 'student/ride_details_screen.dart';
 import 'driver/driver_dashboard_screen.dart';
 import 'admin/admin_dashboard_screen.dart';
 import 'profile/profile_screen.dart';
+import 'profile/edit_profile_screen.dart';
 import '../widgets/screen_switcher_drawer.dart';
 
 class MainNavigationScreen extends StatefulWidget {
@@ -28,6 +30,9 @@ class MainNavigationScreen extends StatefulWidget {
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   String currentScreen = 'Sign Up Screen';
   int bottomNavIndex = 0; // 0: Home, 1: Routes, 2: Notifications, 3: Profile
+
+  String selectedRideId = '';
+  Map<String, dynamic> selectedRideData = {};
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
@@ -193,6 +198,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       case 'Home Screen (Student)':
         return StudentHomeScreen(
           onNavigate: navigateToScreen,
+          onRideSelected: (rideId, data) {
+            setState(() {
+              selectedRideId = rideId;
+              selectedRideData = data;
+              currentScreen = 'Ride Details';
+            });
+          },
         );
 
       case 'Live Tracking Map':
@@ -250,6 +262,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         return ProfileScreen(
           onLogout: () => navigateToScreen('Login Screen'),
           onNavigate: navigateToScreen,
+        );
+
+      case 'Edit Personal Information':
+        return EditProfileScreen(
+          onBack: () => navigateToScreen('Settings / Profile'),
+        );
+
+      case 'Ride Details':
+        return RideDetailsScreen(
+          rideId: selectedRideId,
+          rideData: selectedRideData,
+          onBack: () => navigateToScreen('Home Screen (Student)'),
         );
 
       default:
