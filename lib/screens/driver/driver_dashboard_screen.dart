@@ -1,9 +1,8 @@
-import 'package:flutter/material.dart';
-
 import 'dart:async';
 
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../../core/constants/app_colors.dart';
@@ -19,6 +18,9 @@ class DriverDashboardScreen extends StatefulWidget {
 
 class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   bool isTripActive = false;
+  bool _isStartingTrip = false;
+  bool _hasShownLocationError = false;
+  String _activeBusNumber = 'Bus 03';
   String driverName = 'Rafiq Ahmed';
   StreamSubscription<Position>? _positionSubscription;
   DocumentReference<Map<String, dynamic>>? _activeRideRef;
@@ -84,8 +86,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
     }
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
+    if (permission != LocationPermission.whileInUse &&
+        permission != LocationPermission.always) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -101,38 +103,99 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     return true;
   }
 
-  Future<void> _startTrip() async {
-    if (!await _ensureLocationPermission() || !mounted) return;
+  Future<DocumentReference<Map<String, dynamic>>> _getOrCreateActiveRide(
+    String driverId,
+  ) async {
+    final rides = FirebaseFirestore.instance.collection('rides');
+    final travelDate = DateTime.now().toString().split(' ').first;
+    final departureTime = TimeOfDay.now().format(context);
+    final existingRides = await rides
+        .where('driverId', isEqualTo: driverId)
+        .get();
+    for (final ride in existingRides.docs) {
+      if (ride.data()['status'] == 'active') {
+        return ride.reference;
+      }
+    }
 
-    final user = FirebaseAuth.instance.currentUser;
-    const busNumber = 'Bus 03';
+    return rides.add({
+      'driverId': driverId,
+      'driverName': driverName,
+      'startLocation': 'Farmgate',
+      'destination': 'University',
+      'travelDate': travelDate,
+      'departureTime': departureTime,
+      'availableSeats': 40,
+      'fare': 25.0,
+      'busNumber': 'Bus 03',
+      'status': 'active',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Map<String, dynamic> _liveLocationData(Position position, String busNumber) {
+    return {
+      'isActive': true,
+      'busNumber': busNumber,
+      'latitude': position.latitude,
+      'longitude': position.longitude,
+      'speed': position.speed,
+      'heading': position.heading,
+      'accuracy': position.accuracy,
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+  }
+
+  void _reportLocationError(String message) {
+    if (!mounted || _hasShownLocationError) return;
+    _hasShownLocationError = true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: AppColors.danger),
+    );
+  }
+
+  Future<void> _publishPosition(
+    DocumentReference<Map<String, dynamic>> rideRef,
+    String busNumber,
+    Position position,
+  ) async {
+    try {
+      await rideRef.update({
+        'liveLocation': _liveLocationData(position, busNumber),
+      });
+      _hasShownLocationError = false;
+    } catch (error) {
+      debugPrint('Live GPS Firestore update error: $error');
+      _reportLocationError('Unable to publish the latest GPS location.');
+    }
+  }
+
+  Future<void> _startTrip() async {
+    if (isTripActive || _isStartingTrip) return;
+    setState(() => _isStartingTrip = true);
 
     try {
-      final rideRef = await FirebaseFirestore.instance.collection('rides').add({
-        'driverId': user?.uid ?? 'driver_demo',
-        'driverName': driverName,
-        'startLocation': 'Farmgate',
-        'destination': 'University',
-        'travelDate': DateTime.now().toString().split(' ').first,
-        'departureTime': TimeOfDay.now().format(context),
-        'availableSeats': 40,
-        'fare': 25.0,
-        'busNumber': busNumber,
-        'status': 'active',
-        'tripStartedAt': FieldValue.serverTimestamp(),
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-      _activeRideRef = rideRef;
+      if (!await _ensureLocationPermission() || !mounted) return;
+
+      final initialPosition = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+      final user = FirebaseAuth.instance.currentUser;
+      final rideRef = await _getOrCreateActiveRide(user?.uid ?? 'driver_demo');
+      final rideData = (await rideRef.get()).data() ?? {};
+      final storedBusNumber = rideData['busNumber']?.toString().trim();
+      final busNumber = storedBusNumber == null || storedBusNumber.isEmpty
+          ? 'Bus 03'
+          : storedBusNumber;
 
       await rideRef.update({
-        'liveLocation': {
-          'isActive': true,
-          'busNumber': busNumber,
-          'latitude': 23.8103,
-          'longitude': 90.4125,
-          'updatedAt': FieldValue.serverTimestamp(),
-        },
+        'status': 'active',
+        'tripStartedAt': FieldValue.serverTimestamp(),
+        'liveLocation': _liveLocationData(initialPosition, busNumber),
       });
+      _activeRideRef = rideRef;
 
       await _positionSubscription?.cancel();
       _positionSubscription =
@@ -143,24 +206,19 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             ),
           ).listen(
             (position) {
-              rideRef.update({
-                'liveLocation': {
-                  'isActive': true,
-                  'busNumber': busNumber,
-                  'latitude': position.latitude,
-                  'longitude': position.longitude,
-                  'speed': position.speed,
-                  'updatedAt': FieldValue.serverTimestamp(),
-                },
-              });
+              unawaited(_publishPosition(rideRef, busNumber, position));
             },
             onError: (Object error) {
               debugPrint('Live GPS update error: $error');
+              _reportLocationError('Phone GPS tracking stopped: $error');
             },
           );
 
       if (!mounted) return;
-      setState(() => isTripActive = true);
+      setState(() {
+        isTripActive = true;
+        _activeBusNumber = busNumber;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Trip started! Live GPS sharing ON'),
@@ -168,13 +226,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         ),
       );
     } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Unable to start trip: $error'),
-          backgroundColor: AppColors.danger,
-        ),
-      );
+      debugPrint('Unable to start live GPS sharing: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to start trip: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isStartingTrip = false);
     }
   }
 
@@ -636,23 +698,37 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 14),
-                  const Column(
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Bus 03',
-                        style: TextStyle(
+                        _activeBusNumber,
+                        style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
                           color: AppColors.textPrimary,
                         ),
                       ),
-                      SizedBox(height: 2),
-                      Text(
+                      const SizedBox(height: 2),
+                      const Text(
                         'Route: Farmgate → University',
                         style: TextStyle(
                           fontSize: 12,
                           color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _isStartingTrip
+                            ? 'Getting phone GPS...'
+                            : isTripActive
+                            ? 'Live GPS sharing is active'
+                            : 'Phone GPS is off',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: isTripActive
+                              ? AppColors.success
+                              : AppColors.textSecondary,
                         ),
                       ),
                     ],
@@ -662,9 +738,24 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             ),
             const SizedBox(height: 16),
             ElevatedButton.icon(
-              onPressed: isTripActive ? null : _startTrip,
-              icon: const Icon(Icons.play_circle_fill_rounded, size: 22),
-              label: const Text('Start Trip'),
+              onPressed: isTripActive || _isStartingTrip ? null : _startTrip,
+              icon: _isStartingTrip
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
+                    )
+                  : const Icon(Icons.play_circle_fill_rounded, size: 22),
+              label: Text(
+                _isStartingTrip
+                    ? 'Getting Phone GPS...'
+                    : isTripActive
+                    ? 'Trip Active'
+                    : 'Start Trip',
+              ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.success,
                 minimumSize: const Size(double.infinity, 52),

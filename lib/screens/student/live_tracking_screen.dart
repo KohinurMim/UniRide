@@ -41,6 +41,11 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         }
       }
     }
+    for (final doc in snapshot.docs) {
+      if (_readLivePosition(doc.data()) != null) {
+        return doc.data();
+      }
+    }
     if (snapshot.docs.isNotEmpty) {
       return snapshot.docs.first.data();
     }
