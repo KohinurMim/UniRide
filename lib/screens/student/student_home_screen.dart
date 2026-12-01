@@ -21,11 +21,19 @@ class StudentHomeScreen extends StatefulWidget {
 class _StudentHomeScreenState extends State<StudentHomeScreen> {
   String displayName = 'Arafat';
   bool isLoadingName = true;
+  String searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _fetchLoggedInUserName();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _fetchLoggedInUserName() async {
@@ -155,9 +163,26 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
               // Search Input
               TextField(
+                controller: _searchController,
+                onChanged: (val) {
+                  setState(() {
+                    searchQuery = val.trim().toLowerCase();
+                  });
+                },
                 decoration: InputDecoration(
                   prefixIcon: const Icon(Icons.search, color: AppColors.textMuted),
                   hintText: 'Search route or stop..',
+                  suffixIcon: searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, color: AppColors.textMuted),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {
+                              searchQuery = '';
+                            });
+                          },
+                        )
+                      : null,
                   fillColor: Colors.white,
                   filled: true,
                   contentPadding: const EdgeInsets.symmetric(vertical: 12),
@@ -173,8 +198,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               // Real-time Firestore Available Rides Section
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: const [
-                  Text(
+                children: [
+                  const Text(
                     'Available Campus Rides',
                     style: TextStyle(
                       fontSize: 16,
@@ -182,12 +207,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                       color: AppColors.textPrimary,
                     ),
                   ),
-                  Text(
-                    'Live Updates',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w600,
+                  GestureDetector(
+                    onTap: () => widget.onNavigate('My Bookings'),
+                    child: const Text(
+                      'My Bookings',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -216,11 +244,43 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   }
 
                   if (snapshot.hasError || !snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                    // Fallback to default card if no rides published
                     return _buildDefaultNextBusCard();
                   }
 
-                  final docs = snapshot.data!.docs;
+                  var docs = snapshot.data!.docs;
+
+                  // Filter by search query if provided
+                  if (searchQuery.isNotEmpty) {
+                    docs = docs.where((doc) {
+                      final data = doc.data() as Map<String, dynamic>;
+                      final start = (data['startLocation'] ?? '').toString().toLowerCase();
+                      final dest = (data['destination'] ?? '').toString().toLowerCase();
+                      final bus = (data['busNumber'] ?? '').toString().toLowerCase();
+                      final driver = (data['driverName'] ?? '').toString().toLowerCase();
+                      return start.contains(searchQuery) ||
+                          dest.contains(searchQuery) ||
+                          bus.contains(searchQuery) ||
+                          driver.contains(searchQuery);
+                    }).toList();
+                  }
+
+                  if (docs.isEmpty) {
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Text(
+                        'No rides found matching "$searchQuery".',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: AppColors.textSecondary),
+                      ),
+                    );
+                  }
+
                   return ListView.separated(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
@@ -428,12 +488,12 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 childAspectRatio: 1.35,
                 children: [
                   _buildGridCard(
-                    title: 'My Routes',
-                    subtitle: 'Save & manage',
-                    icon: Icons.alt_route_rounded,
+                    title: 'My Bookings',
+                    subtitle: 'Check & manage',
+                    icon: Icons.confirmation_number_outlined,
                     iconBg: const Color(0xFFEFF6FF),
                     iconColor: AppColors.primary,
-                    onTap: () => widget.onNavigate('Favorite Routes'),
+                    onTap: () => widget.onNavigate('My Bookings'),
                   ),
                   _buildGridCard(
                     title: 'Live Map',

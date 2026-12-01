@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../core/constants/app_colors.dart';
 
 class FeedbackScreen extends StatefulWidget {
@@ -16,6 +18,7 @@ class FeedbackScreen extends StatefulWidget {
 class _FeedbackScreenState extends State<FeedbackScreen> {
   String selectedIssue = 'Late Bus';
   final TextEditingController messageController = TextEditingController();
+  bool isSubmitting = false;
 
   final List<Map<String, dynamic>> issueTypes = [
     {
@@ -35,6 +38,81 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
       'icon': Icons.more_horiz_rounded,
     },
   ];
+
+  @override
+  void dispose() {
+    messageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitFeedback() async {
+    setState(() {
+      isSubmitting = true;
+    });
+
+    final messenger = ScaffoldMessenger.of(context);
+
+    try {
+      final User? user = FirebaseAuth.instance.currentUser;
+      final String uid = user?.uid ?? 'anonymous_student';
+      final String email = user?.email ?? '';
+      String studentName = user?.displayName ?? 'Student User';
+
+      // Fetch full name from Firestore user profile if available
+      if (user != null) {
+        try {
+          final userDoc = await FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .get();
+          if (userDoc.exists && userDoc.data() != null) {
+            final data = userDoc.data()!;
+            if (data['fullName'] != null && data['fullName'].toString().isNotEmpty) {
+              studentName = data['fullName'];
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Exact top-level collection path: 'feedback'
+      await FirebaseFirestore.instance.collection('feedback').add({
+        'studentId': uid,
+        'studentName': studentName,
+        'studentEmail': email,
+        'issueType': selectedIssue,
+        'message': messageController.text.trim(),
+        'status': 'Pending',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      if (!mounted) return;
+
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Feedback submitted and saved to Cloud Firestore!'),
+          backgroundColor: AppColors.success,
+          duration: Duration(seconds: 3),
+        ),
+      );
+
+      widget.onBack();
+    } catch (e) {
+      if (!mounted) return;
+
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Failed to submit feedback: $e'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSubmitting = false;
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,11 +154,13 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
                 final isSelected = selectedIssue == issue['title'];
 
                 return GestureDetector(
-                  onTap: () {
-                    setState(() {
-                      selectedIssue = issue['title'];
-                    });
-                  },
+                  onTap: isSubmitting
+                      ? null
+                      : () {
+                          setState(() {
+                            selectedIssue = issue['title'];
+                          });
+                        },
                   child: Container(
                     decoration: BoxDecoration(
                       color: isSelected ? AppColors.primaryLight : Colors.white,
@@ -131,6 +211,7 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
             const SizedBox(height: 8),
             TextField(
               controller: messageController,
+              enabled: !isSubmitting,
               maxLines: 4,
               decoration: InputDecoration(
                 hintText: 'Please describe the issue...',
@@ -152,16 +233,17 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
             ),
             const SizedBox(height: 32),
             ElevatedButton(
-              onPressed: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Feedback submitted successfully!'),
-                    backgroundColor: AppColors.success,
-                  ),
-                );
-                widget.onBack();
-              },
-              child: const Text('Submit'),
+              onPressed: isSubmitting ? null : _submitFeedback,
+              child: isSubmitting
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
+                    )
+                  : const Text('Submit'),
             ),
           ],
         ),

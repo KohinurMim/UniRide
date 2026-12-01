@@ -15,6 +15,7 @@ import 'student/feedback_screen.dart';
 import 'student/sos_screen.dart';
 import 'student/favorite_routes_screen.dart';
 import 'student/ride_details_screen.dart';
+import 'student/my_bookings_screen.dart';
 import 'driver/driver_dashboard_screen.dart';
 import 'admin/admin_dashboard_screen.dart';
 import 'profile/profile_screen.dart';
@@ -278,6 +279,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         return RideDetailsScreen(
           rideId: selectedRideId,
           rideData: selectedRideData,
+          onBack: () => navigateToScreen('Home Screen (Student)'),
+        );
+
+      case 'My Bookings':
+        return MyBookingsScreen(
           onBack: () => navigateToScreen('Home Screen (Student)'),
         );
 

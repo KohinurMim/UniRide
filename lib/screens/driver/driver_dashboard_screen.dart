@@ -1,16 +1,17 @@
 import 'dart:async';
-
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:geolocator/geolocator.dart';
-
 import '../../core/constants/app_colors.dart';
 
 class DriverDashboardScreen extends StatefulWidget {
   final VoidCallback onLogout;
 
-  const DriverDashboardScreen({super.key, required this.onLogout});
+  const DriverDashboardScreen({
+    super.key,
+    required this.onLogout,
+  });
 
   @override
   State<DriverDashboardScreen> createState() => _DriverDashboardScreenState();
@@ -22,6 +23,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   bool _hasShownLocationError = false;
   String _activeBusNumber = 'Bus 03';
   String driverName = 'Rafiq Ahmed';
+  String bookingTabFilter = 'Pending'; // 'Pending', 'Accepted', 'Rejected'
   StreamSubscription<Position>? _positionSubscription;
   DocumentReference<Map<String, dynamic>>? _activeRideRef;
 
@@ -29,6 +31,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   void initState() {
     super.initState();
     _fetchDriverName();
+  }
+
+  @override
+  void dispose() {
+    _positionSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _fetchDriverName() async {
@@ -46,9 +54,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             .doc(user.uid)
             .get();
 
-        if (doc.exists &&
-            doc.data() != null &&
-            doc.data()!['fullName'] != null) {
+        if (doc.exists && doc.data() != null && doc.data()!['fullName'] != null) {
           final String name = doc.data()!['fullName'].toString().trim();
           if (name.isNotEmpty && mounted) {
             setState(() {
@@ -60,12 +66,6 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     } catch (e) {
       debugPrint('Error fetching driver name: $e');
     }
-  }
-
-  @override
-  void dispose() {
-    _positionSubscription?.cancel();
-    super.dispose();
   }
 
   Future<bool> _ensureLocationPermission() async {
@@ -198,21 +198,33 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       _activeRideRef = rideRef;
 
       await _positionSubscription?.cancel();
-      _positionSubscription =
-          Geolocator.getPositionStream(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-              distanceFilter: 10,
-            ),
-          ).listen(
-            (position) {
-              unawaited(_publishPosition(rideRef, busNumber, position));
-            },
-            onError: (Object error) {
-              debugPrint('Live GPS update error: $error');
-              _reportLocationError('Phone GPS tracking stopped: $error');
-            },
-          );
+      _positionSubscription = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 10,
+        ),
+      ).listen(
+        (position) {
+          unawaited(_publishPosition(rideRef, busNumber, position));
+        },
+        onError: (Object error) {
+          debugPrint('Live GPS update error: $error');
+          _reportLocationError('Phone GPS tracking stopped: $error');
+        },
+      );
+
+      // Also store in driver_locations collection for compatibility
+      final String uid = user?.uid ?? 'driver_demo';
+      await FirebaseFirestore.instance
+          .collection('driver_locations')
+          .doc(uid)
+          .set({
+        'driverId': uid,
+        'driverName': driverName,
+        'latitude': initialPosition.latitude,
+        'longitude': initialPosition.longitude,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
       if (!mounted) return;
       setState(() {
@@ -247,29 +259,97 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     try {
       if (_activeRideRef != null) {
         await _activeRideRef!.update({
-          'status': 'completed',
+          'liveLocation.isActive': false,
+          'liveLocation.updatedAt': FieldValue.serverTimestamp(),
           'tripEndedAt': FieldValue.serverTimestamp(),
-          'liveLocation': {
-            'isActive': false,
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
         });
       }
-      _activeRideRef = null;
+    } catch (e) {
+      debugPrint('Error updating trip ended status: $e');
+    }
 
-      if (!mounted) return;
-      setState(() => isTripActive = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Trip ended! Stopped GPS sharing'),
-          backgroundColor: AppColors.danger,
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+    setState(() {
+      isTripActive = false;
+      _activeRideRef = null;
+    });
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Trip ended! Stopped GPS sharing'),
+        backgroundColor: AppColors.danger,
+      ),
+    );
+  }
+
+  Future<void> _updateBookingStatus(
+    String bookingId,
+    String rideId,
+    String newStatus,
+    String currentStatus,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+
+    try {
+      final bookingRef = FirebaseFirestore.instance.collection('bookings').doc(bookingId);
+      final rideRef = rideId.isNotEmpty
+          ? FirebaseFirestore.instance.collection('rides').doc(rideId)
+          : null;
+
+      if (newStatus == 'Accepted') {
+        if (rideRef != null) {
+          final rideDoc = await rideRef.get();
+          if (rideDoc.exists && rideDoc.data() != null) {
+            final seats = rideDoc.data()!['availableSeats'] ?? 0;
+            if (seats <= 0 && currentStatus != 'Accepted') {
+              messenger.showSnackBar(
+                const SnackBar(
+                  content: Text('Cannot accept booking: No seats available on this ride.'),
+                  backgroundColor: AppColors.danger,
+                ),
+              );
+              return;
+            }
+          }
+        }
+
+        await bookingRef.update({
+          'bookingStatus': 'Accepted',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Student booking request ACCEPTED!'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      } else if (newStatus == 'Rejected') {
+        if (currentStatus == 'Accepted' && rideRef != null) {
+          final rideDoc = await rideRef.get();
+          if (rideDoc.exists && rideDoc.data() != null) {
+            final seats = rideDoc.data()!['availableSeats'] ?? 0;
+            await rideRef.update({'availableSeats': seats + 1});
+          }
+        }
+
+        await bookingRef.update({
+          'bookingStatus': 'Rejected',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Student booking request REJECTED.'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      messenger.showSnackBar(
         SnackBar(
-          content: Text('Unable to end trip: $error'),
+          content: Text('Error updating status: $e'),
           backgroundColor: AppColors.danger,
         ),
       );
@@ -280,8 +360,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     final startCtrl = TextEditingController(text: 'Farmgate');
     final destCtrl = TextEditingController(text: 'Main Campus');
     final dateCtrl = TextEditingController(
-      text: DateTime.now().toString().split(' ').first,
-    );
+        text: DateTime.now().toString().split(' ').first);
     final timeCtrl = TextEditingController(text: '08:30 AM');
     final seatsCtrl = TextEditingController(text: '40');
     final fareCtrl = TextEditingController(text: '25');
@@ -296,9 +375,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setModalState) {
           return Dialog(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-            ),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             child: Container(
               width: 480,
               padding: const EdgeInsets.all(24),
@@ -333,10 +410,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         controller: startCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Starting Location',
-                          prefixIcon: Icon(
-                            Icons.location_on_outlined,
-                            color: AppColors.primary,
-                          ),
+                          prefixIcon: Icon(Icons.location_on_outlined,
+                              color: AppColors.primary),
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty)
                             ? 'Please enter starting location'
@@ -349,10 +424,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         controller: destCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Destination',
-                          prefixIcon: Icon(
-                            Icons.flag_outlined,
-                            color: AppColors.success,
-                          ),
+                          prefixIcon: Icon(Icons.flag_outlined,
+                              color: AppColors.success),
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty)
                             ? 'Please enter destination'
@@ -372,25 +445,20 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                                   context: context,
                                   initialDate: DateTime.now(),
                                   firstDate: DateTime.now(),
-                                  lastDate: DateTime.now().add(
-                                    const Duration(days: 30),
-                                  ),
+                                  lastDate: DateTime.now()
+                                      .add(const Duration(days: 30)),
                                 );
                                 if (picked != null) {
                                   setModalState(() {
-                                    dateCtrl.text = picked
-                                        .toString()
-                                        .split(' ')
-                                        .first;
+                                    dateCtrl.text =
+                                        picked.toString().split(' ').first;
                                   });
                                 }
                               },
                               decoration: const InputDecoration(
                                 labelText: 'Travel Date',
-                                prefixIcon: Icon(
-                                  Icons.calendar_today_outlined,
-                                  color: AppColors.textMuted,
-                                ),
+                                prefixIcon: Icon(Icons.calendar_today_outlined,
+                                    color: AppColors.textMuted),
                               ),
                             ),
                           ),
@@ -412,10 +480,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               },
                               decoration: const InputDecoration(
                                 labelText: 'Departure Time',
-                                prefixIcon: Icon(
-                                  Icons.access_time_outlined,
-                                  color: AppColors.textMuted,
-                                ),
+                                prefixIcon: Icon(Icons.access_time_outlined,
+                                    color: AppColors.textMuted),
                               ),
                             ),
                           ),
@@ -432,10 +498,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
                                 labelText: 'Available Seats',
-                                prefixIcon: Icon(
-                                  Icons.airline_seat_recline_normal,
-                                  color: AppColors.textMuted,
-                                ),
+                                prefixIcon: Icon(Icons.airline_seat_recline_normal,
+                                    color: AppColors.textMuted),
                               ),
                               validator: (v) => (v == null || v.trim().isEmpty)
                                   ? 'Enter seats'
@@ -449,10 +513,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
                                 labelText: 'Fare (৳)',
-                                prefixIcon: Icon(
-                                  Icons.attach_money,
-                                  color: AppColors.textMuted,
-                                ),
+                                prefixIcon: Icon(Icons.attach_money,
+                                    color: AppColors.textMuted),
                               ),
                               validator: (v) => (v == null || v.trim().isEmpty)
                                   ? 'Enter fare'
@@ -468,10 +530,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         controller: busCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Bus Number / Identifier',
-                          prefixIcon: Icon(
-                            Icons.directions_bus,
-                            color: AppColors.textMuted,
-                          ),
+                          prefixIcon: Icon(Icons.directions_bus,
+                              color: AppColors.textMuted),
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty)
                             ? 'Please enter bus number'
@@ -500,35 +560,27 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                                   await FirebaseFirestore.instance
                                       .collection('rides')
                                       .add({
-                                        'driverId': uid,
-                                        'driverName': driverName,
-                                        'startLocation': startCtrl.text.trim(),
-                                        'destination': destCtrl.text.trim(),
-                                        'travelDate': dateCtrl.text.trim(),
-                                        'departureTime': timeCtrl.text.trim(),
-                                        'availableSeats':
-                                            int.tryParse(
-                                              seatsCtrl.text.trim(),
-                                            ) ??
-                                            40,
-                                        'fare':
-                                            double.tryParse(
-                                              fareCtrl.text.trim(),
-                                            ) ??
+                                    'driverId': uid,
+                                    'driverName': driverName,
+                                    'startLocation': startCtrl.text.trim(),
+                                    'destination': destCtrl.text.trim(),
+                                    'travelDate': dateCtrl.text.trim(),
+                                    'departureTime': timeCtrl.text.trim(),
+                                    'availableSeats':
+                                        int.tryParse(seatsCtrl.text.trim()) ?? 40,
+                                    'fare':
+                                        double.tryParse(fareCtrl.text.trim()) ??
                                             25.0,
-                                        'busNumber': busCtrl.text.trim(),
-                                        'status': 'active',
-                                        'createdAt':
-                                            FieldValue.serverTimestamp(),
-                                      });
+                                    'busNumber': busCtrl.text.trim(),
+                                    'status': 'active',
+                                    'createdAt': FieldValue.serverTimestamp(),
+                                  });
 
                                   nav.pop();
 
                                   messenger.showSnackBar(
                                     const SnackBar(
-                                      content: Text(
-                                        'Ride created & published successfully!',
-                                      ),
+                                      content: Text('Ride created & published successfully!'),
                                       backgroundColor: AppColors.success,
                                     ),
                                   );
@@ -565,6 +617,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final String? driverUid = FirebaseAuth.instance.currentUser?.uid;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -600,11 +654,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   const CircleAvatar(
                     radius: 26,
                     backgroundColor: AppColors.primaryLight,
-                    child: Icon(
-                      Icons.person,
-                      color: AppColors.primary,
-                      size: 28,
-                    ),
+                    child: Icon(Icons.person, color: AppColors.primary, size: 28),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -632,9 +682,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   ),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
+                        horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: AppColors.successLight,
                       borderRadius: BorderRadius.circular(20),
@@ -642,9 +690,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     child: const Row(
                       children: [
                         CircleAvatar(
-                          radius: 4,
-                          backgroundColor: AppColors.success,
-                        ),
+                            radius: 4, backgroundColor: AppColors.success),
                         SizedBox(width: 4),
                         Text(
                           'Online',
@@ -673,9 +719,265 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ),
             ),
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 24),
 
-            // Active Trip Card
+            // STUDENT BOOKING REQUESTS MANAGEMENT SECTION
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: const [
+                Text(
+                  'Student Booking Requests',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                Text(
+                  'Live Requests',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Filter Tabs: Pending, Accepted, Rejected
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: Row(
+                children: [
+                  _buildTabButton('Pending'),
+                  _buildTabButton('Accepted'),
+                  _buildTabButton('Rejected'),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Booking Requests StreamBuilder
+            StreamBuilder<QuerySnapshot>(
+              stream: FirebaseFirestore.instance
+                  .collection('bookings')
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: const Center(
+                      child: CircularProgressIndicator(color: AppColors.primary),
+                    ),
+                  );
+                }
+
+                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                  return _buildEmptyBookingCard('No student booking requests found.');
+                }
+
+                final allDocs = List<QueryDocumentSnapshot>.from(snapshot.data!.docs);
+
+                // Sort docs in client-side memory
+                allDocs.sort((a, b) {
+                  final aData = a.data() as Map<String, dynamic>;
+                  final bData = b.data() as Map<String, dynamic>;
+                  final Timestamp? aTime = aData['createdAt'] as Timestamp?;
+                  final Timestamp? bTime = bData['createdAt'] as Timestamp?;
+                  if (aTime == null && bTime == null) return 0;
+                  if (aTime == null) return 1;
+                  if (bTime == null) return -1;
+                  return bTime.compareTo(aTime);
+                });
+
+                // Filter by driver identity AND selected tab status
+                final filteredDocs = allDocs.where((doc) {
+                  final data = doc.data() as Map<String, dynamic>;
+                  final status = data['bookingStatus'] ?? 'Pending';
+                  final bDriverId = (data['driverId'] ?? '').toString();
+                  final bDriverName = (data['driverName'] ?? '').toString();
+
+                  final isMyBooking = (driverUid == null || driverUid.isEmpty) ||
+                      (bDriverId == driverUid) ||
+                      (bDriverName.toLowerCase() == driverName.toLowerCase()) ||
+                      (bDriverId == 'driver_demo');
+
+                  return isMyBooking && status == bookingTabFilter;
+                }).toList();
+
+                if (filteredDocs.isEmpty) {
+                  return _buildEmptyBookingCard('No $bookingTabFilter booking requests.');
+                }
+
+                return ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: filteredDocs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final bookingDoc = filteredDocs[index];
+                    final data = bookingDoc.data() as Map<String, dynamic>;
+
+                    final bookingId = bookingDoc.id;
+                    final rideId = data['rideId'] ?? '';
+                    final studentName = data['studentName'] ?? 'Student User';
+                    final studentEmail = data['studentEmail'] ?? '';
+                    final busNumber = data['busNumber'] ?? 'Bus';
+                    final startLocation = data['startLocation'] ?? 'Origin';
+                    final destination = data['destination'] ?? 'Destination';
+                    final travelDate = data['travelDate'] ?? 'Today';
+                    final departureTime = data['departureTime'] ?? '';
+                    final fare = data['fare'] ?? 0;
+                    final currentStatus = data['bookingStatus'] ?? 'Pending';
+
+                    return Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.03),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const CircleAvatar(
+                                radius: 20,
+                                backgroundColor: AppColors.primaryLight,
+                                child: Icon(Icons.person, color: AppColors.primary, size: 22),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      studentName,
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                    if (studentEmail.isNotEmpty)
+                                      Text(
+                                        studentEmail,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              _buildStatusTag(currentStatus),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '$busNumber • $startLocation → $destination',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Date: $travelDate at $departureTime | Fare: ৳$fare',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          // Approval Action Buttons (Accept / Reject)
+                          if (currentStatus == 'Pending') ...[
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: () => _updateBookingStatus(
+                                      bookingId,
+                                      rideId,
+                                      'Rejected',
+                                      currentStatus,
+                                    ),
+                                    icon: const Icon(Icons.close_rounded,
+                                        size: 18, color: AppColors.danger),
+                                    label: const Text(
+                                      'Reject',
+                                      style: TextStyle(
+                                        color: AppColors.danger,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      side: const BorderSide(color: AppColors.danger),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    onPressed: () => _updateBookingStatus(
+                                      bookingId,
+                                      rideId,
+                                      'Accepted',
+                                      currentStatus,
+                                    ),
+                                    icon: const Icon(Icons.check_circle_rounded, size: 18),
+                                    label: const Text('Accept'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.success,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+
+            const SizedBox(height: 28),
+
+            // Active Trip Card Section
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -722,8 +1024,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         _isStartingTrip
                             ? 'Getting phone GPS...'
                             : isTripActive
-                            ? 'Live GPS sharing is active'
-                            : 'Phone GPS is off',
+                                ? 'Live GPS sharing is active'
+                                : 'Phone GPS is off',
                         style: TextStyle(
                           fontSize: 11,
                           color: isTripActive
@@ -749,13 +1051,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       ),
                     )
                   : const Icon(Icons.play_circle_fill_rounded, size: 22),
-              label: Text(
-                _isStartingTrip
-                    ? 'Getting Phone GPS...'
-                    : isTripActive
-                    ? 'Trip Active'
-                    : 'Start Trip',
-              ),
+              label: const Text('Start Trip'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.success,
                 minimumSize: const Size(double.infinity, 52),
@@ -795,9 +1091,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   return const Center(
                     child: Padding(
                       padding: EdgeInsets.all(20),
-                      child: CircularProgressIndicator(
-                        color: AppColors.primary,
-                      ),
+                      child: CircularProgressIndicator(color: AppColors.primary),
                     ),
                   );
                 }
@@ -812,10 +1106,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     ),
                     child: const Text(
                       'No published rides yet. Click "Create & Publish New Ride" above to add one!',
-                      style: TextStyle(
-                        color: AppColors.textSecondary,
-                        fontSize: 13,
-                      ),
+                      style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
                     ),
                   );
                 }
@@ -845,11 +1136,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       ),
                       child: Row(
                         children: [
-                          const Icon(
-                            Icons.directions_bus_rounded,
-                            color: AppColors.primary,
-                            size: 24,
-                          ),
+                          const Icon(Icons.directions_bus_rounded,
+                              color: AppColors.primary, size: 24),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -876,9 +1164,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                           ),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
+                                horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: AppColors.successLight,
                               borderRadius: BorderRadius.circular(8),
@@ -912,12 +1198,87 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             const SizedBox(height: 12),
             _buildTripHistoryTile('Today', '8:00 AM - 10:20 AM', 'Completed'),
             const SizedBox(height: 10),
-            _buildTripHistoryTile(
-              'Yesterday',
-              '7:45 AM - 9:15 AM',
-              'Completed',
-            ),
+            _buildTripHistoryTile('Yesterday', '7:45 AM - 9:15 AM', 'Completed'),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabButton(String tabName) {
+    final isSelected = bookingTabFilter == tabName;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          setState(() {
+            bookingTabFilter = tabName;
+          });
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: isSelected ? AppColors.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            tabName,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: isSelected ? Colors.white : AppColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyBookingCard(String text) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+      ),
+    );
+  }
+
+  Widget _buildStatusTag(String status) {
+    Color bg = AppColors.warningLight;
+    Color fg = AppColors.warning;
+
+    if (status == 'Accepted') {
+      bg = AppColors.successLight;
+      fg = AppColors.success;
+    } else if (status == 'Rejected') {
+      bg = AppColors.dangerLight;
+      fg = AppColors.danger;
+    } else if (status == 'Cancelled') {
+      bg = const Color(0xFFF1F5F9);
+      fg = AppColors.textMuted;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        status,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+          color: fg,
         ),
       ),
     );
