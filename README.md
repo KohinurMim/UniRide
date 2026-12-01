@@ -102,12 +102,25 @@ For full-stack implementation, UniRide utilizes a split Firebase architecture:
 ## 🚀 How to Run the Project
 
 ### Option A: Run in Web Browser (Chrome / Edge)
-```cmd
-C:\flutter\bin\flutter.bat run -d chrome
+```powershell
+flutter run -d chrome
 ```
 
-### Option B: Run on Physical Android Phone via USB
-1. On your phone, go to **Settings → About Phone → tap "Build Number" 7 times**.
-2. Go to **Settings → Developer Options → turn ON "USB Debugging" & "Install via USB"**.
-3. Connect your phone via USB cable and allow the USB Debugging prompt on your screen.
-4. Select your phone in Android Studio's top device dropdown and click **Run ▶** (or press `Shift + F10`).
+### Option B: Run on a Physical Android Phone with VS Code
+Android Studio is optional, but the Flutter SDK and Android SDK command-line tools (including `platform-tools`) are required. Add Flutter to your `PATH` and configure the Android SDK so `flutter doctor` can find both.
+
+Google Maps needs a restricted API key. Keep it out of source control by adding this line to the ignored `android/local.properties` file:
+```properties
+MAPS_API_KEY=your_restricted_google_maps_android_key
+```
+Alternatively, set `MAPS_API_KEY` in the environment used to launch Flutter. Enable the Maps SDK for Android and restrict the key to this app.
+
+1. On your phone, open **Settings → About phone** and tap **Build number** 7 times to enable Developer options.
+2. In **Developer options**, turn on **USB debugging**.
+3. Connect the phone, leave USB mode on File Transfer if desired, and approve the USB debugging prompt.
+4. In VS Code's terminal, from the project folder, run:
+   ```cmd
+   flutter pub get
+   flutter devices
+   flutter run
+   ```

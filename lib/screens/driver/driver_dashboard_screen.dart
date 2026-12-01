@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
+
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:geolocator/geolocator.dart';
+
 import '../../core/constants/app_colors.dart';
 
 class DriverDashboardScreen extends StatefulWidget {
   final VoidCallback onLogout;
 
-  const DriverDashboardScreen({
-    super.key,
-    required this.onLogout,
-  });
+  const DriverDashboardScreen({super.key, required this.onLogout});
 
   @override
   State<DriverDashboardScreen> createState() => _DriverDashboardScreenState();
@@ -18,6 +20,8 @@ class DriverDashboardScreen extends StatefulWidget {
 class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   bool isTripActive = false;
   String driverName = 'Rafiq Ahmed';
+  StreamSubscription<Position>? _positionSubscription;
+  DocumentReference<Map<String, dynamic>>? _activeRideRef;
 
   @override
   void initState() {
@@ -40,7 +44,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             .doc(user.uid)
             .get();
 
-        if (doc.exists && doc.data() != null && doc.data()!['fullName'] != null) {
+        if (doc.exists &&
+            doc.data() != null &&
+            doc.data()!['fullName'] != null) {
           final String name = doc.data()!['fullName'].toString().trim();
           if (name.isNotEmpty && mounted) {
             setState(() {
@@ -54,11 +60,166 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _positionSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<bool> _ensureLocationPermission() async {
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enable device location services.'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+      return false;
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Location permission is required to share the bus location.',
+            ),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _startTrip() async {
+    if (!await _ensureLocationPermission() || !mounted) return;
+
+    final user = FirebaseAuth.instance.currentUser;
+    const busNumber = 'Bus 03';
+
+    try {
+      final rideRef = await FirebaseFirestore.instance.collection('rides').add({
+        'driverId': user?.uid ?? 'driver_demo',
+        'driverName': driverName,
+        'startLocation': 'Farmgate',
+        'destination': 'University',
+        'travelDate': DateTime.now().toString().split(' ').first,
+        'departureTime': TimeOfDay.now().format(context),
+        'availableSeats': 40,
+        'fare': 25.0,
+        'busNumber': busNumber,
+        'status': 'active',
+        'tripStartedAt': FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      _activeRideRef = rideRef;
+
+      await rideRef.update({
+        'liveLocation': {
+          'isActive': true,
+          'busNumber': busNumber,
+          'latitude': 23.8103,
+          'longitude': 90.4125,
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+      });
+
+      await _positionSubscription?.cancel();
+      _positionSubscription =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 10,
+            ),
+          ).listen(
+            (position) {
+              rideRef.update({
+                'liveLocation': {
+                  'isActive': true,
+                  'busNumber': busNumber,
+                  'latitude': position.latitude,
+                  'longitude': position.longitude,
+                  'speed': position.speed,
+                  'updatedAt': FieldValue.serverTimestamp(),
+                },
+              });
+            },
+            onError: (Object error) {
+              debugPrint('Live GPS update error: $error');
+            },
+          );
+
+      if (!mounted) return;
+      setState(() => isTripActive = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Trip started! Live GPS sharing ON'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to start trip: $error'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    }
+  }
+
+  Future<void> _endTrip() async {
+    await _positionSubscription?.cancel();
+    _positionSubscription = null;
+
+    try {
+      if (_activeRideRef != null) {
+        await _activeRideRef!.update({
+          'status': 'completed',
+          'tripEndedAt': FieldValue.serverTimestamp(),
+          'liveLocation': {
+            'isActive': false,
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+        });
+      }
+      _activeRideRef = null;
+
+      if (!mounted) return;
+      setState(() => isTripActive = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Trip ended! Stopped GPS sharing'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to end trip: $error'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    }
+  }
+
   void _showCreateRideDialog() {
     final startCtrl = TextEditingController(text: 'Farmgate');
     final destCtrl = TextEditingController(text: 'Main Campus');
     final dateCtrl = TextEditingController(
-        text: DateTime.now().toString().split(' ').first);
+      text: DateTime.now().toString().split(' ').first,
+    );
     final timeCtrl = TextEditingController(text: '08:30 AM');
     final seatsCtrl = TextEditingController(text: '40');
     final fareCtrl = TextEditingController(text: '25');
@@ -73,7 +234,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setModalState) {
           return Dialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+            ),
             child: Container(
               width: 480,
               padding: const EdgeInsets.all(24),
@@ -108,8 +271,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         controller: startCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Starting Location',
-                          prefixIcon: Icon(Icons.location_on_outlined,
-                              color: AppColors.primary),
+                          prefixIcon: Icon(
+                            Icons.location_on_outlined,
+                            color: AppColors.primary,
+                          ),
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty)
                             ? 'Please enter starting location'
@@ -122,8 +287,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         controller: destCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Destination',
-                          prefixIcon: Icon(Icons.flag_outlined,
-                              color: AppColors.success),
+                          prefixIcon: Icon(
+                            Icons.flag_outlined,
+                            color: AppColors.success,
+                          ),
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty)
                             ? 'Please enter destination'
@@ -143,20 +310,25 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                                   context: context,
                                   initialDate: DateTime.now(),
                                   firstDate: DateTime.now(),
-                                  lastDate: DateTime.now()
-                                      .add(const Duration(days: 30)),
+                                  lastDate: DateTime.now().add(
+                                    const Duration(days: 30),
+                                  ),
                                 );
                                 if (picked != null) {
                                   setModalState(() {
-                                    dateCtrl.text =
-                                        picked.toString().split(' ').first;
+                                    dateCtrl.text = picked
+                                        .toString()
+                                        .split(' ')
+                                        .first;
                                   });
                                 }
                               },
                               decoration: const InputDecoration(
                                 labelText: 'Travel Date',
-                                prefixIcon: Icon(Icons.calendar_today_outlined,
-                                    color: AppColors.textMuted),
+                                prefixIcon: Icon(
+                                  Icons.calendar_today_outlined,
+                                  color: AppColors.textMuted,
+                                ),
                               ),
                             ),
                           ),
@@ -178,8 +350,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               },
                               decoration: const InputDecoration(
                                 labelText: 'Departure Time',
-                                prefixIcon: Icon(Icons.access_time_outlined,
-                                    color: AppColors.textMuted),
+                                prefixIcon: Icon(
+                                  Icons.access_time_outlined,
+                                  color: AppColors.textMuted,
+                                ),
                               ),
                             ),
                           ),
@@ -196,8 +370,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
                                 labelText: 'Available Seats',
-                                prefixIcon: Icon(Icons.airline_seat_recline_normal,
-                                    color: AppColors.textMuted),
+                                prefixIcon: Icon(
+                                  Icons.airline_seat_recline_normal,
+                                  color: AppColors.textMuted,
+                                ),
                               ),
                               validator: (v) => (v == null || v.trim().isEmpty)
                                   ? 'Enter seats'
@@ -211,8 +387,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
                                 labelText: 'Fare (৳)',
-                                prefixIcon: Icon(Icons.attach_money,
-                                    color: AppColors.textMuted),
+                                prefixIcon: Icon(
+                                  Icons.attach_money,
+                                  color: AppColors.textMuted,
+                                ),
                               ),
                               validator: (v) => (v == null || v.trim().isEmpty)
                                   ? 'Enter fare'
@@ -228,8 +406,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         controller: busCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Bus Number / Identifier',
-                          prefixIcon: Icon(Icons.directions_bus,
-                              color: AppColors.textMuted),
+                          prefixIcon: Icon(
+                            Icons.directions_bus,
+                            color: AppColors.textMuted,
+                          ),
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty)
                             ? 'Please enter bus number'
@@ -258,27 +438,35 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                                   await FirebaseFirestore.instance
                                       .collection('rides')
                                       .add({
-                                    'driverId': uid,
-                                    'driverName': driverName,
-                                    'startLocation': startCtrl.text.trim(),
-                                    'destination': destCtrl.text.trim(),
-                                    'travelDate': dateCtrl.text.trim(),
-                                    'departureTime': timeCtrl.text.trim(),
-                                    'availableSeats':
-                                        int.tryParse(seatsCtrl.text.trim()) ?? 40,
-                                    'fare':
-                                        double.tryParse(fareCtrl.text.trim()) ??
+                                        'driverId': uid,
+                                        'driverName': driverName,
+                                        'startLocation': startCtrl.text.trim(),
+                                        'destination': destCtrl.text.trim(),
+                                        'travelDate': dateCtrl.text.trim(),
+                                        'departureTime': timeCtrl.text.trim(),
+                                        'availableSeats':
+                                            int.tryParse(
+                                              seatsCtrl.text.trim(),
+                                            ) ??
+                                            40,
+                                        'fare':
+                                            double.tryParse(
+                                              fareCtrl.text.trim(),
+                                            ) ??
                                             25.0,
-                                    'busNumber': busCtrl.text.trim(),
-                                    'status': 'active',
-                                    'createdAt': FieldValue.serverTimestamp(),
-                                  });
+                                        'busNumber': busCtrl.text.trim(),
+                                        'status': 'active',
+                                        'createdAt':
+                                            FieldValue.serverTimestamp(),
+                                      });
 
                                   nav.pop();
 
                                   messenger.showSnackBar(
                                     const SnackBar(
-                                      content: Text('Ride created & published successfully!'),
+                                      content: Text(
+                                        'Ride created & published successfully!',
+                                      ),
                                       backgroundColor: AppColors.success,
                                     ),
                                   );
@@ -350,7 +538,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   const CircleAvatar(
                     radius: 26,
                     backgroundColor: AppColors.primaryLight,
-                    child: Icon(Icons.person, color: AppColors.primary, size: 28),
+                    child: Icon(
+                      Icons.person,
+                      color: AppColors.primary,
+                      size: 28,
+                    ),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -378,7 +570,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   ),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 4),
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: AppColors.successLight,
                       borderRadius: BorderRadius.circular(20),
@@ -386,7 +580,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     child: const Row(
                       children: [
                         CircleAvatar(
-                            radius: 4, backgroundColor: AppColors.success),
+                          radius: 4,
+                          backgroundColor: AppColors.success,
+                        ),
                         SizedBox(width: 4),
                         Text(
                           'Online',
@@ -466,19 +662,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             ),
             const SizedBox(height: 16),
             ElevatedButton.icon(
-              onPressed: isTripActive
-                  ? null
-                  : () {
-                      setState(() {
-                        isTripActive = true;
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Trip started! Live GPS sharing ON'),
-                          backgroundColor: AppColors.success,
-                        ),
-                      );
-                    },
+              onPressed: isTripActive ? null : _startTrip,
               icon: const Icon(Icons.play_circle_fill_rounded, size: 22),
               label: const Text('Start Trip'),
               style: ElevatedButton.styleFrom(
@@ -488,19 +672,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             ),
             const SizedBox(height: 12),
             ElevatedButton.icon(
-              onPressed: !isTripActive
-                  ? null
-                  : () {
-                      setState(() {
-                        isTripActive = false;
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Trip ended! Stopped GPS sharing'),
-                          backgroundColor: AppColors.danger,
-                        ),
-                      );
-                    },
+              onPressed: !isTripActive ? null : _endTrip,
               icon: const Icon(Icons.stop_circle_rounded, size: 22),
               label: const Text('End Trip'),
               style: ElevatedButton.styleFrom(
@@ -532,7 +704,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   return const Center(
                     child: Padding(
                       padding: EdgeInsets.all(20),
-                      child: CircularProgressIndicator(color: AppColors.primary),
+                      child: CircularProgressIndicator(
+                        color: AppColors.primary,
+                      ),
                     ),
                   );
                 }
@@ -547,7 +721,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     ),
                     child: const Text(
                       'No published rides yet. Click "Create & Publish New Ride" above to add one!',
-                      style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                      ),
                     ),
                   );
                 }
@@ -577,8 +754,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.directions_bus_rounded,
-                              color: AppColors.primary, size: 24),
+                          const Icon(
+                            Icons.directions_bus_rounded,
+                            color: AppColors.primary,
+                            size: 24,
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -605,7 +785,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                           ),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
                               color: AppColors.successLight,
                               borderRadius: BorderRadius.circular(8),
@@ -639,7 +821,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             const SizedBox(height: 12),
             _buildTripHistoryTile('Today', '8:00 AM - 10:20 AM', 'Completed'),
             const SizedBox(height: 10),
-            _buildTripHistoryTile('Yesterday', '7:45 AM - 9:15 AM', 'Completed'),
+            _buildTripHistoryTile(
+              'Yesterday',
+              '7:45 AM - 9:15 AM',
+              'Completed',
+            ),
           ],
         ),
       ),

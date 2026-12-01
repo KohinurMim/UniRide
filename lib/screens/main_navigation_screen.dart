@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../core/constants/app_colors.dart';
 
 import 'splash_screen.dart';
@@ -94,8 +95,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               child: InkWell(
                 onTap: () => _scaffoldKey.currentState?.openDrawer(),
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.primary,
                     borderRadius: BorderRadius.circular(20),
@@ -211,6 +214,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         return LiveTrackingScreen(
           onBack: () => navigateToScreen('Home Screen (Student)'),
           onBusCardTap: () => navigateToScreen('ETA & Stop Details'),
+          rideId: selectedRideId,
+          rideData: selectedRideData,
         );
 
       case 'Route & Stops Screen':
